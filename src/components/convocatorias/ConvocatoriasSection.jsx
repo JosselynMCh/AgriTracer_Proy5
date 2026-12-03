@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import LoadingOverlay from '../common/LoadingOverlay'
 
 const STATUS_BADGES = {
@@ -122,15 +122,16 @@ function SummaryCards({ summary }) {
   )
 }
 
-export default function ConvocatoriasSection() {
+export default function ConvocatoriasSection({ globalFilters }) {
   const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loadedKey, setLoadedKey] = useState(null)
   const [error, setError] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [selectedItem, setSelectedItem] = useState(null)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({
     titulo: '',
+    campana: '',
     fecha_trabajo: '',
     turno: 'MANANA',
     id_zona: '',
@@ -139,38 +140,62 @@ export default function ConvocatoriasSection() {
     estado: 'PROGRAMADA',
   })
 
+  const filterQs = buildFilterQuery(globalFilters)
+
   const loadData = useCallback(async () => {
     try {
-      setLoading(true)
-      const res = await apiFetch('/api/convocatorias')
+      const res = await apiFetch(`/api/convocatorias${filterQs}`)
       setData(res)
+      setLoadedKey(filterQs)
       setError('')
     } catch (err) {
+      setLoadedKey(filterQs)
       setError(err.message)
-    } finally {
-      setLoading(false)
     }
-  }, [])
+  }, [filterQs])
 
   useEffect(() => {
     let cancelled = false
-    apiFetch('/api/convocatorias')
+    apiFetch(`/api/convocatorias${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setData(res)
+          setLoadedKey(filterQs)
           setError('')
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoadedKey(filterQs)
+          setError(err.message)
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [filterQs])
+
+  const loading = loadedKey !== filterQs && !error
+
+  const handleStatusChange = async (idConvocatoria, nuevoEstado) => {
+    try {
+      setSaving(true)
+      await apiFetch(`/api/convocatorias/${idConvocatoria}/estado`, {
+        method: 'PATCH',
+        body: JSON.stringify({ estado: nuevoEstado }),
+      })
+      setSelectedItem((prev) =>
+        prev && String(prev.id_convocatoria) === String(idConvocatoria)
+          ? { ...prev, estado: nuevoEstado }
+          : prev
+      )
+      await loadData()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const handleCreate = async (e) => {
     e.preventDefault()
@@ -182,6 +207,7 @@ export default function ConvocatoriasSection() {
         method: 'POST',
         body: JSON.stringify({
           ...form,
+          campana: form.campana || (globalFilters?.campana ? `Campaña ${globalFilters.campana}` : 'Campaña 2026'),
           id_zona: form.id_zona ? Number(form.id_zona) : null,
           id_distrito: form.id_distrito ? Number(form.id_distrito) : null,
           trabajadores_requeridos: Number(form.trabajadores_requeridos),
@@ -190,6 +216,7 @@ export default function ConvocatoriasSection() {
       setShowModal(false)
       setForm({
         titulo: '',
+        campana: '',
         fecha_trabajo: '',
         turno: 'MANANA',
         id_zona: '',
@@ -206,9 +233,21 @@ export default function ConvocatoriasSection() {
   }
 
   const items = data?.items || []
+  const mostrandoHistoricas = Boolean(data?.mostrandoHistoricas)
+  const rentabilidadOrigen = data?.rentabilidadOrigen || null
   const segments = buildSegments(data?.distribucionZonas || [])
   const zonas = data?.catalogos?.zonas || []
   const distritos = data?.catalogos?.distritos || []
+  const periodos = data?.catalogos?.periodos || []
+  const topeCosto = data?.catalogos?.topeCosto || 18.8
+
+  const distritosFiltrados = form.id_zona
+    ? distritos.filter((d) => String(d.id_zona) === String(form.id_zona))
+    : distritos
+  const selectedZonaInfo = zonas.find((z) => String(z.id_zona) === String(form.id_zona))
+  const selectedDistritoInfo = distritos.find(
+    (d) => String(d.id_distrito) === String(form.id_distrito)
+  )
 
   return (
     <div className="space-y-4">
@@ -244,12 +283,114 @@ export default function ConvocatoriasSection() {
 
       <SummaryCards summary={data?.summary} />
 
+      {/* Comparativa por Origen / Distancia / Líder de Zona */}
+      {rentabilidadOrigen?.porZona?.length > 0 && (
+        <section className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-bold text-gray-900">
+                Rentabilidad por Origen, Distancia y Líder de Zona (Prioridad de Reingreso)
+              </h2>
+              <p className="text-[11px] text-gray-500">
+                {rentabilidadOrigen.resumenEjecutivo?.reglaDecision}
+              </p>
+            </div>
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-700">
+              Ahorro cercano vs. lejano: S/.{' '}
+              {Number(rentabilidadOrigen.resumenEjecutivo?.ahorroPorPersona || 0).toFixed(2)}/pers
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs sm:text-[13px]">
+              <thead>
+                <tr className="border-b border-gray-200 text-gray-500 font-semibold">
+                  <th className="py-2 pr-3">Zona / Líder de Zona</th>
+                  <th className="py-2 pr-3">Origen · Distancia / Tiempo</th>
+                  <th className="py-2 pr-3">HPW Prom.</th>
+                  <th className="py-2 pr-3">Reingreso / Perm.</th>
+                  <th className="py-2 pr-3">Costo Est. (Tope S/. 18.80)</th>
+                  <th className="py-2 pr-3">Eficiencia Neta</th>
+                  <th className="py-2">Prioridad / Decisión</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 text-gray-700">
+                {rentabilidadOrigen.porZona.map((z) => {
+                  const badgeCls =
+                    z.prioridad === 'ALTA'
+                      ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                      : z.prioridad === 'RESTRINGIDA'
+                        ? 'bg-red-100 text-red-700 border-red-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-200'
+                  return (
+                    <tr key={z.zona} className="hover:bg-gray-50/70">
+                      <td className="py-2.5 pr-3">
+                        <p className="font-semibold text-gray-900">{z.zona}</p>
+                        <p className="text-[11px] text-gray-500">{z.liderZona}</p>
+                      </td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <span className="font-semibold text-gray-800">
+                          {z.tipoOrigen === 'CERCANO' ? 'Cercano' : 'Lejano'}
+                        </span>
+                        <span className="text-gray-400"> · </span>
+                        <span className="text-gray-600">
+                          {z.distanciaKm} km / {z.tiempoMin} min
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 font-bold text-[#147a3f]">
+                        {z.puntajeHpw}
+                      </td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <span className="font-semibold">{z.tasaReingresoPct}%</span>
+                        <span className="text-gray-400"> / </span>
+                        <span className="text-gray-600">{z.permanenciaPct}%</span>
+                      </td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            z.cumpleTope ? 'text-emerald-700' : 'text-red-600'
+                          }`}
+                        >
+                          S/. {Number(z.costoTransporte).toFixed(2)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 font-bold text-gray-900">
+                        {z.eficienciaNeta}
+                      </td>
+                      <td className="py-2.5">
+                        <span
+                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badgeCls}`}
+                        >
+                          {z.prioridadLabel}
+                        </span>
+                        <p className="mt-0.5 text-[10px] text-gray-500">{z.decision}</p>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="xl:col-span-8 rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[15px] font-bold text-gray-900">
-              Próximas Convocatorias
-            </h2>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[15px] font-bold text-gray-900">
+                {mostrandoHistoricas
+                  ? `Convocatorias de Campaña ${globalFilters?.campana || 'Histórica'}`
+                  : globalFilters?.campana
+                    ? `Próximas Convocatorias · Campaña ${globalFilters.campana}`
+                    : 'Próximas Convocatorias'}
+              </h2>
+              {mostrandoHistoricas && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                  Histórico BD
+                </span>
+              )}
+            </div>
             <span className="text-xs font-medium text-gray-400">
               {loading ? 'Cargando...' : `${items.length} registros`}
             </span>
@@ -286,9 +427,26 @@ export default function ConvocatoriasSection() {
                         {row.trabajadores_requeridos}
                       </td>
                       <td className="py-3.5 pr-3">
-                        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
-                          {badge.label}
-                        </span>
+                        {row.es_historica ? (
+                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        ) : (
+                          <select
+                            value={row.estado}
+                            onChange={(e) =>
+                              handleStatusChange(row.id_convocatoria, e.target.value)
+                            }
+                            aria-label={`Estado de ${row.titulo}`}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold outline-none cursor-pointer ${badge.cls}`}
+                          >
+                            {Object.entries(STATUS_BADGES).map(([key, cfg]) => (
+                              <option key={key} value={key} className="bg-white text-gray-800">
+                                {cfg.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                       <td className="py-3.5 text-right">
                         <button
@@ -392,6 +550,24 @@ export default function ConvocatoriasSection() {
                 />
               </div>
 
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-600">
+                  Campaña / Periodo (BD)
+                </label>
+                <select
+                  value={form.campana}
+                  onChange={(e) => setForm({ ...form, campana: e.target.value })}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 outline-none focus:border-[#147a3f]"
+                >
+                  <option value="">Seleccionar periodo / campaña</option>
+                  {periodos.map((p) => (
+                    <option key={p.id_periodo} value={p.campana || p.nombre}>
+                      {p.nombre} ({p.fecha_inicio_fmt} - {p.fecha_fin_fmt})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-gray-600">
@@ -431,7 +607,9 @@ export default function ConvocatoriasSection() {
                   </label>
                   <select
                     value={form.id_zona}
-                    onChange={(e) => setForm({ ...form, id_zona: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, id_zona: e.target.value, id_distrito: '' })
+                    }
                     className="w-full rounded-lg border border-gray-200 px-3 py-2 outline-none focus:border-[#147a3f]"
                   >
                     <option value="">Seleccionar</option>
@@ -454,7 +632,7 @@ export default function ConvocatoriasSection() {
                     className="w-full rounded-lg border border-gray-200 px-3 py-2 outline-none focus:border-[#147a3f]"
                   >
                     <option value="">Seleccionar</option>
-                    {distritos.map((d) => (
+                    {distritosFiltrados.map((d) => (
                       <option key={d.id_distrito} value={d.id_distrito}>
                         {d.nombre}
                       </option>
@@ -462,6 +640,44 @@ export default function ConvocatoriasSection() {
                   </select>
                 </div>
               </div>
+
+              {(selectedZonaInfo || selectedDistritoInfo) && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 space-y-1">
+                  {selectedZonaInfo && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        <strong>{selectedZonaInfo.nombre}:</strong>{' '}
+                        {selectedZonaInfo.trabajadores_activos} activos
+                      </span>
+                      <span>
+                        Satisfacción:{' '}
+                        <strong>
+                          {selectedZonaInfo.satisfaccion_prom
+                            ? `${selectedZonaInfo.satisfaccion_prom} / 5`
+                            : 'N/D'}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+                  {selectedDistritoInfo?.costo_estimado_persona != null && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        Costo est. transporte ({selectedDistritoInfo.distancia_km ?? 0} km):
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          selectedDistritoInfo.costo_estimado_persona > topeCosto
+                            ? 'text-red-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        S/. {Number(selectedDistritoInfo.costo_estimado_persona).toFixed(2)} / S/.{' '}
+                        {Number(topeCosto).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -539,9 +755,36 @@ export default function ConvocatoriasSection() {
               <p><strong className="text-gray-800">Fecha:</strong> {selectedItem.fecha}</p>
               <p><strong className="text-gray-800">Turno:</strong> {selectedItem.turno}</p>
               <p><strong className="text-gray-800">Zona:</strong> {selectedItem.zona}</p>
-              <p><strong className="text-gray-800">Distrito:</strong> {selectedItem.distrito}</p>
-              <p><strong className="text-gray-800">Requeridos:</strong> {selectedItem.trabajadores_requeridos}</p>
-              <p><strong className="text-gray-800">Estado:</strong> {selectedItem.estado}</p>
+              <p><strong className="text-gray-800">Distrito(s):</strong> {selectedItem.distritos_detalle || selectedItem.distrito}</p>
+              <p><strong className="text-gray-800">Requeridos / Participantes:</strong> {selectedItem.trabajadores_requeridos}</p>
+              {selectedItem.hpw_confirmados != null && (
+                <p><strong className="text-gray-800">Clasificados HPW:</strong> {selectedItem.hpw_confirmados}</p>
+              )}
+              {selectedItem.satisfaccion_prom != null && (
+                <p><strong className="text-gray-800">Satisfacción laboral:</strong> {selectedItem.satisfaccion_prom} / 5.0</p>
+              )}
+              {selectedItem.es_historica ? (
+                <p><strong className="text-gray-800">Estado:</strong> {selectedItem.estado}</p>
+              ) : (
+                <div className="pt-1">
+                  <label className="mb-1 block text-xs font-semibold text-gray-800">
+                    Cambiar estado
+                  </label>
+                  <select
+                    value={selectedItem.estado}
+                    onChange={(e) =>
+                      handleStatusChange(selectedItem.id_convocatoria, e.target.value)
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-800 outline-none focus:border-[#147a3f]"
+                  >
+                    {Object.entries(STATUS_BADGES).map(([key, cfg]) => (
+                      <option key={key} value={key}>
+                        {cfg.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
             <div className="flex justify-end pt-2">
               <button

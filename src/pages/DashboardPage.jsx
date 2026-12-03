@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import Sidebar from '../components/layout/Sidebar'
 import Topbar from '../components/layout/Topbar'
+import GlobalFiltersBar from '../components/layout/GlobalFiltersBar'
 import KpiCards from '../components/dashboard/KpiCards'
 import RouteCoverageMap from '../components/dashboard/RouteCoverageMap'
-import RecentCallsTable from '../components/dashboard/RecentCallsTable'
+import GovernanceMatrixCard from '../components/dashboard/GovernanceMatrixCard'
 import DashboardChartsAndAlerts from '../components/dashboard/DashboardChartsAndAlerts'
 import ConvocatoriasSection from '../components/convocatorias/ConvocatoriasSection'
 import BusesSection from '../components/buses/BusesSection'
@@ -15,7 +16,7 @@ import PrediccionSection from '../components/prediccion/PrediccionSection'
 import ConfiguracionSection from '../components/configuracion/ConfiguracionSection'
 import AyudaSection from '../components/ayuda/AyudaSection'
 import LoadingOverlay from '../components/common/LoadingOverlay'
-import { apiFetch } from '../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../services/apiClient'
 
 const SECTION_TITLES = {
   dashboard: 'Dashboard',
@@ -33,22 +34,32 @@ const SECTION_TITLES = {
 export default function DashboardPage({ user, onUserUpdated, onLogout }) {
   const [activeSection, setActiveSection] = useState('dashboard')
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [globalFilters, setGlobalFilters] = useState({
+    campana: '',
+    idPeriodo: '',
+    soloPico: false,
+  })
+  const [loadedDashboardKey, setLoadedDashboardKey] = useState(null)
   const [dashboardData, setDashboardData] = useState(null)
   const [dashboardError, setDashboardError] = useState('')
+
+  const filterQs = buildFilterQuery(globalFilters)
 
   useEffect(() => {
     if (activeSection !== 'dashboard') return
     let cancelled = false
 
-    apiFetch('/api/dashboard')
+    apiFetch(`/api/dashboard${filterQs}`)
       .then((data) => {
         if (!cancelled) {
           setDashboardData(data)
+          setLoadedDashboardKey(filterQs)
           setDashboardError('')
         }
       })
       .catch((err) => {
         if (!cancelled) {
+          setLoadedDashboardKey(filterQs)
           setDashboardError(err.message)
         }
       })
@@ -56,11 +67,14 @@ export default function DashboardPage({ user, onUserUpdated, onLogout }) {
     return () => {
       cancelled = true
     }
-  }, [activeSection])
+  }, [activeSection, filterQs])
 
   const currentTitle = SECTION_TITLES[activeSection] || 'Dashboard'
+  const showGlobalFilters = !['configuracion', 'ayuda'].includes(activeSection)
   const isDashboardLoading =
-    activeSection === 'dashboard' && !dashboardData && !dashboardError
+    activeSection === 'dashboard' &&
+    loadedDashboardKey !== filterQs &&
+    !dashboardError
 
   return (
     <div className="flex min-h-screen lg:h-screen lg:overflow-hidden bg-[#f3f6f4] text-gray-900">
@@ -81,6 +95,13 @@ export default function DashboardPage({ user, onUserUpdated, onLogout }) {
         />
 
         <main className="flex-1 lg:overflow-y-auto p-3 sm:p-4 lg:p-6 space-y-4">
+          {showGlobalFilters && (
+            <GlobalFiltersBar
+              filters={globalFilters}
+              onChange={setGlobalFilters}
+            />
+          )}
+
           {activeSection === 'dashboard' ? (
             <>
               {dashboardError && (
@@ -96,9 +117,8 @@ export default function DashboardPage({ user, onUserUpdated, onLogout }) {
                   <RouteCoverageMap mapa={dashboardData?.mapa} />
                 </div>
                 <div className="xl:col-span-6">
-                  <RecentCallsTable
-                    rows={dashboardData?.convocatoriasRecientes || []}
-                    onViewAll={() => setActiveSection('convocatorias')}
+                  <GovernanceMatrixCard
+                    matriz={dashboardData?.matrizGobierno}
                   />
                 </div>
               </section>
@@ -110,19 +130,19 @@ export default function DashboardPage({ user, onUserUpdated, onLogout }) {
               />
             </>
           ) : activeSection === 'convocatorias' ? (
-            <ConvocatoriasSection />
+            <ConvocatoriasSection globalFilters={globalFilters} />
           ) : activeSection === 'buses' ? (
-            <BusesSection />
+            <BusesSection globalFilters={globalFilters} />
           ) : activeSection === 'rutas' ? (
-            <RutasTransporteSection />
+            <RutasTransporteSection globalFilters={globalFilters} />
           ) : activeSection === 'gps' ? (
-            <SeguimientoGpsSection />
+            <SeguimientoGpsSection globalFilters={globalFilters} />
           ) : activeSection === 'trabajadores' ? (
-            <TrabajadoresSection />
+            <TrabajadoresSection globalFilters={globalFilters} />
           ) : activeSection === 'reportes' ? (
-            <ReportesAnaliticaSection />
+            <ReportesAnaliticaSection globalFilters={globalFilters} />
           ) : activeSection === 'prediccion' ? (
-            <PrediccionSection />
+            <PrediccionSection globalFilters={globalFilters} />
           ) : activeSection === 'configuracion' ? (
             <ConfiguracionSection user={user} onUserUpdated={onUserUpdated} />
           ) : activeSection === 'ayuda' ? (

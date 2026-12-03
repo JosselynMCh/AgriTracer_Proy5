@@ -11,6 +11,7 @@ import gpsRoutes from './routes/gpsRoutes.js'
 import trabajadoresRoutes from './routes/trabajadoresRoutes.js'
 import reportesRoutes from './routes/reportesRoutes.js'
 import prediccionRoutes from './routes/prediccionRoutes.js'
+import filtrosRoutes from './routes/filtrosRoutes.js'
 
 const app = express()
 
@@ -62,6 +63,7 @@ app.use('/api/gps', gpsRoutes)
 app.use('/api/trabajadores', trabajadoresRoutes)
 app.use('/api/reportes', reportesRoutes)
 app.use('/api/prediccion', prediccionRoutes)
+app.use('/api/filtros', filtrosRoutes)
 
 app.listen(env.port, () => {
   console.log(`Servidor backend escuchando en http://localhost:${env.port}`)

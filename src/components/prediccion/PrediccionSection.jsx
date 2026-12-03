@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import { exportPrediccionToPdf } from '../../utils/exportPrediccionPdf'
 import GoogleMapView from '../common/GoogleMapView'
 import LoadingOverlay from '../common/LoadingOverlay'
 import WorkerPerformanceModal from '../trabajadores/WorkerPerformanceModal'
+import WeatherCorridorWidget from './WeatherCorridorWidget'
 
 function buildWhatsAppUrl(phone, worker, campanaTitulo) {
   const digits = String(phone || '').replace(/\D/g, '')
@@ -17,7 +18,7 @@ function buildWhatsAppUrl(phone, worker, campanaTitulo) {
   return `https://wa.me/${normalized}?text=${text}`
 }
 
-export default function PrediccionSection() {
+export default function PrediccionSection({ globalFilters }) {
   const [selectedConvId, setSelectedConvId] = useState('')
   const [loadedKey, setLoadedKey] = useState(null)
   const [data, setData] = useState(null)
@@ -26,31 +27,32 @@ export default function PrediccionSection() {
   const [detailData, setDetailData] = useState(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
 
-  const queryKey = selectedConvId || 'default'
+  const filterQs = buildFilterQuery(globalFilters, {
+    ...(selectedConvId ? { id_convocatoria: selectedConvId } : {}),
+  })
 
   useEffect(() => {
     let cancelled = false
-    const qs = selectedConvId ? `?id_convocatoria=${selectedConvId}` : ''
-    apiFetch(`/api/prediccion${qs}`)
+    apiFetch(`/api/prediccion${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setData(res)
-          setLoadedKey(queryKey)
+          setLoadedKey(filterQs)
           setError('')
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setLoadedKey(queryKey)
+          setLoadedKey(filterQs)
           setError(err.message)
         }
       })
     return () => {
       cancelled = true
     }
-  }, [selectedConvId, queryKey])
+  }, [filterQs])
 
-  const loading = loadedKey !== queryKey && !error
+  const loading = loadedKey !== filterQs && !error
 
   const convocatorias = data?.convocatorias || []
   const selectedConv = data?.selectedConvocatoria
@@ -59,6 +61,7 @@ export default function PrediccionSection() {
   const busesDisponibles = data?.busesDisponibles || []
   const busesRecomendados = data?.busesRecomendados || []
   const informeOptimizacion = data?.informeOptimizacion || {}
+  const semaforoRiesgos = data?.semaforoRiesgos || []
   const empresaRecomendada = data?.empresaRecomendada
   const rutaRecomendada = data?.rutaRecomendada
 
@@ -483,9 +486,9 @@ export default function PrediccionSection() {
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[420px] overflow-y-auto overflow-x-auto pr-1">
           <table className="w-full text-left text-xs sm:text-[13px]">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-white">
               <tr className="border-b border-gray-200 text-gray-500 font-semibold">
                 <th className="py-2.5 pr-3">#</th>
                 <th className="py-2.5 pr-3">Trabajador</th>
@@ -586,6 +589,92 @@ export default function PrediccionSection() {
           </table>
         </div>
       </div>
+
+      {/* Clima en Olmos y Corredor Vial */}
+      <WeatherCorridorWidget />
+
+      {/* Semáforo de Riesgos Operativos y de Entorno (EDM03 / APO12) */}
+      {semaforoRiesgos.length > 0 && (
+        <div className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-bold text-gray-900">
+                Semáforo de Riesgos Operativos y de Entorno (EDM03 / APO12)
+              </h2>
+              <p className="text-[11px] text-gray-500">
+                Cruce prospectivo con escenarios pico, clima, ausentismo, bloqueos y volatilidad de fletes
+              </p>
+            </div>
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-semibold text-emerald-700">
+              Análisis prospectivo
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs sm:text-[13px]">
+              <thead>
+                <tr className="border-b border-gray-200 text-gray-500 font-semibold">
+                  <th className="py-2.5 pr-3">Zona / Corredor</th>
+                  <th className="py-2.5 pr-3">Riesgo y Escenario</th>
+                  <th className="py-2.5 pr-3">Probabilidad</th>
+                  <th className="py-2.5 pr-3">Impacto</th>
+                  <th className="py-2.5 pr-3">Nivel</th>
+                  <th className="py-2.5 pr-3">Dueño</th>
+                  <th className="py-2.5">Acción de Mitigación</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 text-gray-700">
+                {semaforoRiesgos.map((r) => {
+                  const badgeCls =
+                    r.nivel === 'CRITICO'
+                      ? 'bg-red-100 text-red-700 border-red-200'
+                      : r.nivel === 'ALTO'
+                        ? 'bg-amber-100 text-amber-800 border-amber-200'
+                        : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                  const dotCls =
+                    r.nivel === 'CRITICO'
+                      ? 'bg-red-500'
+                      : r.nivel === 'ALTO'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                  const nivelLabel =
+                    r.nivel === 'CRITICO'
+                      ? 'Crítico'
+                      : r.nivel === 'ALTO'
+                        ? 'Alto'
+                        : 'Medio'
+                  return (
+                    <tr key={r.id} className="hover:bg-gray-50/70 align-top">
+                      <td className="py-3 pr-3 font-semibold text-gray-900">
+                        {r.zona}
+                      </td>
+                      <td className="py-3 pr-3">{r.riesgo}</td>
+                      <td className="py-3 pr-3 whitespace-nowrap font-medium text-gray-800">
+                        {r.probabilidad}
+                      </td>
+                      <td className="py-3 pr-3 whitespace-nowrap font-medium text-gray-800">
+                        {r.impacto}
+                      </td>
+                      <td className="py-3 pr-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeCls}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
+                          {nivelLabel}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-3 whitespace-nowrap font-semibold text-[#15803d]">
+                        {r.dueno}
+                      </td>
+                      <td className="py-3 text-xs text-gray-700">{r.mitigacion}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {detailWorker && (
         <WorkerPerformanceModal

@@ -1,11 +1,16 @@
 import pool from '../db.js'
+import { resolveGlobalFilters } from '../utils/filterParams.js'
 
 const NEAR_OLMOS_DISTRICTS = ['olmos', 'motupe']
 
 export async function getPrediccion(req, res) {
   try {
+    const { campana, idPeriodo, fechaInicio, fechaFin, soloPico } =
+      await resolveGlobalFilters(req.query)
+
     const [
       convocatoriasRes,
+      convocatoriasAllRes,
       topWorkersRes,
       busesRes,
       proveedoresRes,
@@ -13,6 +18,28 @@ export async function getPrediccion(req, res) {
       paraderosRes,
       costoBaseRes,
     ] = await Promise.all([
+      pool.query(
+        `
+        SELECT
+          c.id_convocatoria,
+          c.titulo,
+          COALESCE(c.campana, c.titulo) AS campana,
+          TO_CHAR(c.fecha_trabajo, 'DD/MM/YYYY') AS fecha,
+          c.turno,
+          c.trabajadores_requeridos,
+          c.estado,
+          COALESCE(z.nombre, 'Sin zona') AS zona,
+          COALESCE(d.nombre, 'Sin distrito') AS distrito
+        FROM convocatorias c
+        LEFT JOIN zonas z ON z.id_zona = c.id_zona
+        LEFT JOIN distritos d ON d.id_distrito = c.id_distrito
+        WHERE ($1::TEXT IS NULL OR c.campana ILIKE '%' || $1 || '%' OR $1 ILIKE '%' || COALESCE(c.campana, '') || '%')
+          AND ($2::DATE IS NULL OR $3::DATE IS NULL OR c.fecha_trabajo BETWEEN $2::DATE AND $3::DATE)
+          AND ($4::BOOLEAN = FALSE OR EXTRACT(MONTH FROM c.fecha_trabajo) IN (11, 12))
+        ORDER BY c.fecha_trabajo DESC, c.id_convocatoria DESC
+        `,
+        [campana, fechaInicio, fechaFin, soloPico]
+      ),
       pool.query(`
         SELECT
           c.id_convocatoria,
@@ -29,7 +56,8 @@ export async function getPrediccion(req, res) {
         LEFT JOIN distritos d ON d.id_distrito = c.id_distrito
         ORDER BY c.fecha_trabajo DESC, c.id_convocatoria DESC
       `),
-      pool.query(`
+      pool.query(
+        `
         SELECT DISTINCT ON (t.id_trabajador)
           t.id_trabajador,
           t.tipo_documento,
@@ -51,8 +79,13 @@ export async function getPrediccion(req, res) {
         LEFT JOIN rendimiento_trabajadores rt ON rt.id_trabajador = t.id_trabajador
         LEFT JOIN periodos_rendimiento pr ON pr.id_periodo = rt.id_periodo
         WHERE t.estado_trabajador = 'ACTIVO'
+          AND ($1::TEXT IS NULL OR pr.campana ILIKE '%' || $1 || '%' OR $1 ILIKE '%' || COALESCE(pr.campana, '') || '%')
+          AND ($2::BIGINT IS NULL OR rt.id_periodo = $2)
+          AND ($3::BOOLEAN = FALSE OR EXTRACT(MONTH FROM pr.fecha_inicio) IN (11, 12) OR EXTRACT(MONTH FROM pr.fecha_fin) IN (11, 12))
         ORDER BY t.id_trabajador, rt.puntaje_hpw DESC NULLS LAST, rt.fecha_evaluacion DESC NULLS LAST
-      `),
+        `,
+        [campana, idPeriodo, soloPico]
+      ),
       pool.query(`
         SELECT
           b.bus_id,
@@ -114,14 +147,20 @@ export async function getPrediccion(req, res) {
       `),
     ])
 
-    const convocatorias = convocatoriasRes.rows
+    const convocatorias =
+      convocatoriasRes.rows.length > 0
+        ? convocatoriasRes.rows
+        : convocatoriasAllRes.rows
     const requestedId = Number(req.query.id_convocatoria)
     const selectedConvocatoria =
       convocatorias.find((c) => Number(c.id_convocatoria) === requestedId) ||
       convocatorias[0] ||
       null
 
-    const requeridos = Number(selectedConvocatoria?.trabajadores_requeridos || 0)
+    const baseRequeridos = Number(selectedConvocatoria?.trabajadores_requeridos || 0)
+    const requeridos = soloPico
+      ? Math.max(baseRequeridos, 12500)
+      : baseRequeridos
 
     // Ordenar mejores trabajadores por puntaje HPW descendente
     const mejoresTrabajadores = [...topWorkersRes.rows]
@@ -360,6 +399,52 @@ export async function getPrediccion(req, res) {
         mejoresTrabajadores,
         busesDisponibles: busesDisponiblesOrdenados,
         busesRecomendados,
+        semaforoRiesgos: [
+          {
+            id: 'riesgo-flota-pico',
+            zona: selectedConvocatoria?.zona && selectedConvocatoria.zona !== 'Sin zona' ? selectedConvocatoria.zona : 'Corredor Norte / Olmos - Motupe',
+            riesgo: soloPico
+              ? `Escasez de flota en semanas pico (${requeridos} req., ${asientosDisponibles} asientos disp.)`
+              : `Déficit proyectado de flota si sube demanda (${busesRecomendados.length} buses asignables)`,
+            probabilidad: soloPico || asientosDisponibles < requeridos ? 'Alta (85%)' : 'Media (50%)',
+            impacto: 'Crítico',
+            nivel: soloPico || asientosDisponibles < requeridos ? 'CRITICO' : 'ALTO',
+            dueno: 'Transporte',
+            mitigacion: busExternoSugeridoCapacidad > 0
+              ? `Contratar bus externo (${busExternoSugeridoCapacidad} asientos) y reasignar ruta alterna.`
+              : 'Mantener reserva de flota operativa y rotación de turnos.',
+          },
+          {
+            id: 'riesgo-clima-bloqueo',
+            zona: rutaOlmos ? `${rutaOlmos.nombre} (${rutaOlmos.descripcion_origen})` : 'Corredor Olmos - Piura',
+            riesgo: 'Riesgo climático (lluvias/calor) y bloqueos o desvíos de acceso en vía',
+            probabilidad: soloPico ? 'Alta (75%)' : 'Media (45%)',
+            impacto: 'Alto',
+            nivel: soloPico ? 'ALTO' : 'MEDIO',
+            dueno: 'Operaciones',
+            mitigacion: 'Activar ruta de contingencia, paraderos techados y aviso temprano vía GPS.',
+          },
+          {
+            id: 'riesgo-ausentismo-hpw',
+            zona: 'Zonas Rurales / Competencia Local',
+            riesgo: `Ausentismo y brecha de mano de obra HPW (${mejoresTrabajadores.filter((w) => w.clasificacion_hpw === 'HPW').length} HPW listos)`,
+            probabilidad: 'Media (60%)',
+            impacto: 'Alto',
+            nivel: 'ALTO',
+            dueno: 'Gestión Humana',
+            mitigacion: 'Activar bono de reingreso, campamento Olmos para zonas lejanas y contacto WhatsApp.',
+          },
+          {
+            id: 'riesgo-volatilidad-flete',
+            zona: 'Corredores > 50 km (Fletes)',
+            riesgo: `Volatilidad de costos/fletes por encima del tope S/. 18.80 (est. S/. ${costoPorAsiento}/asiento)`,
+            probabilidad: costoPorAsiento > 18.8 ? 'Alta (80%)' : 'Media (55%)',
+            impacto: 'Alto',
+            nivel: costoPorAsiento > 18.8 ? 'CRITICO' : 'MEDIO',
+            dueno: 'Logística / Finanzas',
+            mitigacion: 'Priorizar trabajadores de alta proximidad (≤ 35 km) y cerrar tarifa fija semanal.',
+          },
+        ],
         informeOptimizacion: {
           tipoSeleccion,
           capacidadSimilarObjetivo,
@@ -425,6 +510,174 @@ export async function savePrediccionRun(req, res) {
     return res.status(500).json({
       ok: false,
       message: 'Error al guardar la ejecución de predicción.',
+    })
+  }
+}
+
+const WEATHER_POINTS = {
+  olmos: {
+    id: 'olmos',
+    label: 'Olmos (Fundo / Destino)',
+    sublabel: 'Carretera Panamericana Norte Km 885',
+    lat: -5.984,
+    lng: -79.745,
+  },
+  motupe: {
+    id: 'motupe',
+    label: 'Motupe (Tramo Intermedio)',
+    sublabel: 'Corredor Norte Olmos - Motupe',
+    lat: -6.151,
+    lng: -79.714,
+  },
+  chiclayo: {
+    id: 'chiclayo',
+    label: 'Chiclayo (Origen Principal)',
+    sublabel: 'Salida Panamericana Norte',
+    lat: -6.7714,
+    lng: -79.8409,
+  },
+  ferrenafe: {
+    id: 'ferrenafe',
+    label: 'Ferreñafe (Origen Sur)',
+    sublabel: 'Corredor Ferreñafe - Lambayeque',
+    lat: -6.638,
+    lng: -79.788,
+  },
+  chulucanas: {
+    id: 'chulucanas',
+    label: 'Chulucanas (Corredor Piura)',
+    sublabel: 'Carretera Chulucanas - Olmos',
+    lat: -5.092,
+    lng: -80.163,
+  },
+}
+
+const weatherCache = new Map()
+const WEATHER_TTL_MS = 30 * 60 * 1000
+
+export async function getCorridorWeather(req, res) {
+  const puntoKey = String(req.query.punto || 'olmos').toLowerCase()
+  const point = WEATHER_POINTS[puntoKey] || WEATHER_POINTS.olmos
+  const cached = weatherCache.get(point.id)
+  if (cached && Date.now() - cached.ts < WEATHER_TTL_MS) {
+    return res.json({ ok: true, data: cached.payload })
+  }
+
+  const apiKey =
+    process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY
+  if (!apiKey) {
+    return res.status(500).json({
+      ok: false,
+      message: 'Falta configurar GOOGLE_MAPS_API_KEY en el servidor.',
+    })
+  }
+
+  try {
+    const base = `key=${encodeURIComponent(apiKey)}&location.latitude=${point.lat}&location.longitude=${point.lng}&languageCode=es`
+    const [curRes, hrsRes, daysRes] = await Promise.all([
+      fetch(`https://weather.googleapis.com/v1/currentConditions:lookup?${base}`),
+      fetch(`https://weather.googleapis.com/v1/forecast/hours:lookup?${base}&hours=24`),
+      fetch(`https://weather.googleapis.com/v1/forecast/days:lookup?${base}&days=7`),
+    ])
+
+    if (!curRes.ok) {
+      const errTxt = await curRes.text()
+      throw new Error(`Google Weather API ${curRes.status}: ${errTxt}`)
+    }
+
+    const cur = await curRes.json()
+    const hrsJson = hrsRes.ok ? await hrsRes.json() : { forecastHours: [] }
+    const daysJson = daysRes.ok ? await daysRes.json() : { forecastDays: [] }
+
+    const rainPct = cur.precipitation?.probability?.percent ?? 0
+    const tempC = Number(cur.temperature?.degrees ?? 25)
+    const windKmh = Number(cur.wind?.speed?.value ?? 0)
+    const humidity = Number(cur.relativeHumidity ?? 0)
+
+    const hourlyAll = (hrsJson.forecastHours || []).map((h) => {
+      const hr = h.displayDateTime?.hours ?? 0
+      const ampm = hr === 0 ? '12 a.m.' : hr < 12 ? `${hr} a.m.` : hr === 12 ? '12 p.m.' : `${hr - 12} p.m.`
+      return {
+        hour: hr,
+        label: ampm,
+        tempC: Math.round(h.temperature?.degrees ?? tempC),
+        rainPct: h.precipitation?.probability?.percent ?? 0,
+        windKmh: Math.round(h.wind?.speed?.value ?? 0),
+        icon: h.weatherCondition?.iconBaseUri ? `${h.weatherCondition.iconBaseUri}.svg` : null,
+        desc: h.weatherCondition?.description?.text || '',
+      }
+    })
+
+    // Muestrear cada 3 horas (8 puntos) igual que Google Clima
+    const hourly = hourlyAll.filter((_, idx) => idx % 3 === 0).slice(0, 8)
+
+    const dayNames = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+    const daily = (daysJson.forecastDays || []).slice(0, 7).map((d) => {
+      const { year, month, day } = d.displayDate || {}
+      const dt = year && month && day ? new Date(year, month - 1, day) : new Date()
+      const cond = d.daytimeForecast?.weatherCondition || {}
+      return {
+        dayLabel: dayNames[dt.getDay()],
+        dateLabel: year ? `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}` : '',
+        maxC: Math.round(d.maxTemperature?.degrees ?? tempC),
+        minC: Math.round(d.minTemperature?.degrees ?? tempC - 5),
+        rainPct: d.daytimeForecast?.precipitation?.probability?.percent ?? 0,
+        desc: cond.description?.text || 'Despejado',
+        type: cond.type || 'PARTLY_CLOUDY',
+        icon: cond.iconBaseUri ? `${cond.iconBaseUri}.svg` : null,
+      }
+    })
+
+    let operationalRisk = {
+      level: 'BAJO',
+      label: 'Tránsito vial normal',
+      advice: 'Condiciones favorables para el traslado y cosecha en el corredor.',
+    }
+    if (rainPct >= 60 || windKmh >= 35) {
+      operationalRisk = {
+        level: 'ALTO',
+        label: 'Alerta por lluvias / vía húmeda',
+        advice: `Probabilidad de lluvia ${rainPct}%. Reducir velocidad en carretera y asegurar paraderos techados.`,
+      }
+    } else if (rainPct >= 35 || tempC >= 33) {
+      operationalRisk = {
+        level: 'MEDIO',
+        label: tempC >= 33 ? 'Estrés térmico en campo' : 'Llovizna probable en tramo',
+        advice:
+          tempC >= 33
+            ? `Temperatura ${tempC.toFixed(1)} °C. Reforzar puntos de hidratación en campo.`
+            : `Probabilidad de lluvia ${rainPct}%. Monitorear desvíos preventivos.`,
+      }
+    }
+
+    const payload = {
+      point,
+      points: Object.values(WEATHER_POINTS),
+      current: {
+        tempC: Math.round(tempC),
+        tempF: Math.round((tempC * 9) / 5 + 32),
+        condition: cur.weatherCondition?.description?.text || 'Parcialmente nublado',
+        type: cur.weatherCondition?.type || 'PARTLY_CLOUDY',
+        icon: cur.weatherCondition?.iconBaseUri
+          ? `${cur.weatherCondition.iconBaseUri}.svg`
+          : null,
+        rainPct,
+        humidity,
+        windKmh,
+      },
+      hourly,
+      daily,
+      operationalRisk,
+      updatedAt: new Date().toISOString(),
+    }
+
+    weatherCache.set(point.id, { ts: Date.now(), payload })
+    return res.json({ ok: true, data: payload })
+  } catch (error) {
+    console.error('Error en getCorridorWeather:', error)
+    return res.status(500).json({
+      ok: false,
+      message: 'Error al consultar el clima del corredor.',
     })
   }
 }

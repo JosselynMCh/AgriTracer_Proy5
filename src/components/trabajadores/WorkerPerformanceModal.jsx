@@ -365,7 +365,7 @@ export default function WorkerPerformanceModal({
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-gray-700">
                     {rendimientos.map((r) => (
-                      <tr key={r.performance_id}>
+                      <tr key={r.id_rendimiento || r.performance_id}>
                         <td className="px-3 py-2 font-medium text-gray-900">
                           {r.campana}
                         </td>

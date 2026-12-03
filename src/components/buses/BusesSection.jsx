@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import LoadingOverlay from '../common/LoadingOverlay'
 
 const BUS_BADGE = {
@@ -17,9 +17,9 @@ const VIAJE_BADGE = {
   CANCELADO: 'bg-red-100 text-red-700',
 }
 
-export default function BusesSection() {
+export default function BusesSection({ globalFilters }) {
   const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loadedKey, setLoadedKey] = useState(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -45,35 +45,42 @@ export default function BusesSection() {
     fecha_hora_salida: '',
   })
 
+  const filterQs = buildFilterQuery(globalFilters)
+
   const reloadBuses = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/buses')
+      const res = await apiFetch(`/api/buses${filterQs}`)
       setData(res)
+      setLoadedKey(filterQs)
       setError('')
     } catch (err) {
+      setLoadedKey(filterQs)
       setError(err.message)
     }
-  }, [])
+  }, [filterQs])
 
   useEffect(() => {
     let cancelled = false
-    apiFetch('/api/buses')
+    apiFetch(`/api/buses${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setData(res)
+          setLoadedKey(filterQs)
           setError('')
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoadedKey(filterQs)
+          setError(err.message)
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [filterQs])
+
+  const loading = loadedKey !== filterQs && !error
 
   const summary = data?.summary || {}
   const buses = data?.buses || []
@@ -223,6 +230,24 @@ export default function BusesSection() {
           </p>
         </div>
       </div>
+
+      {data?.alertaFlota && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            data.alertaFlota.nivel === 'ALTO'
+              ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+              : 'border-sky-200 bg-sky-50/80 text-sky-900'
+          }`}
+        >
+          <div>
+            <strong className="font-bold">{data.alertaFlota.titulo}:</strong>{' '}
+            <span>{data.alertaFlota.mensaje}</span>
+          </div>
+          <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[10px] font-bold uppercase">
+            Nivel {data.alertaFlota.nivel}
+          </span>
+        </div>
+      )}
 
       {/* Flota de Buses */}
       <div className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs">

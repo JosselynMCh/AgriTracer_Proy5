@@ -1,7 +1,12 @@
 import pool from '../db.js'
+import { resolveGlobalFilters } from '../utils/filterParams.js'
 
-export async function listBusesAndAssignments(_req, res) {
+export async function listBusesAndAssignments(req, res) {
   try {
+    const { campana, fechaInicio, fechaFin, soloPico } =
+      await resolveGlobalFilters(req.query)
+    const params = [campana, fechaInicio, fechaFin, soloPico]
+
     const [busesRes, proveedoresRes, rutasRes, convocatoriasRes, viajesRes] =
       await Promise.all([
         pool.query(`
@@ -25,7 +30,8 @@ export async function listBusesAndAssignments(_req, res) {
         pool.query(
           'SELECT id_ruta, nombre, descripcion_origen, descripcion_destino FROM rutas WHERE esta_activo = TRUE ORDER BY nombre'
         ),
-        pool.query(`
+        pool.query(
+          `
           SELECT
             id_convocatoria,
             titulo,
@@ -34,9 +40,15 @@ export async function listBusesAndAssignments(_req, res) {
             estado
           FROM convocatorias
           WHERE estado IN ('PROGRAMADA','ENVIADA','EN_PROCESO','BORRADOR')
+            AND ($1::TEXT IS NULL OR campana ILIKE '%' || $1 || '%' OR $1 ILIKE '%' || COALESCE(campana, '') || '%')
+            AND ($2::DATE IS NULL OR $3::DATE IS NULL OR fecha_trabajo BETWEEN $2::DATE AND $3::DATE)
+            AND ($4::BOOLEAN = FALSE OR EXTRACT(MONTH FROM fecha_trabajo) IN (11, 12))
           ORDER BY fecha_trabajo DESC
-        `),
-        pool.query(`
+          `,
+          params
+        ),
+        pool.query(
+          `
           SELECT
             vt.id_viaje,
             vt.id_convocatoria,
@@ -54,9 +66,14 @@ export async function listBusesAndAssignments(_req, res) {
           JOIN buses b ON b.bus_id = vt.bus_id
           JOIN rutas r ON r.id_ruta = vt.id_ruta
           JOIN convocatorias c ON c.id_convocatoria = vt.id_convocatoria
+          WHERE ($1::TEXT IS NULL OR c.campana ILIKE '%' || $1 || '%' OR $1 ILIKE '%' || COALESCE(c.campana, '') || '%')
+            AND ($2::DATE IS NULL OR $3::DATE IS NULL OR c.fecha_trabajo BETWEEN $2::DATE AND $3::DATE)
+            AND ($4::BOOLEAN = FALSE OR EXTRACT(MONTH FROM c.fecha_trabajo) IN (11, 12))
           ORDER BY vt.id_viaje DESC
           LIMIT 20
-        `),
+          `,
+          params
+        ),
       ])
 
     const buses = busesRes.rows
@@ -65,6 +82,23 @@ export async function listBusesAndAssignments(_req, res) {
     const asignadosEnRuta = buses.filter((b) =>
       ['ASIGNADO', 'EN_RUTA'].includes(b.estado_bus)
     ).length
+    const enMantenimiento = buses.filter((b) => b.estado_bus === 'MANTENIMIENTO')
+    const asientosMantenimiento = enMantenimiento.reduce(
+      (sum, b) => sum + Number(b.capacidad || 0),
+      0
+    )
+    const alertaFlota =
+      enMantenimiento.length > 0 || soloPico
+        ? {
+            titulo: 'Déficit potencial de unidades en turno',
+            mensaje: `${enMantenimiento.length} bus(es) en mantenimiento (${asientosMantenimiento} asientos fuera de servicio). ${
+              soloPico
+                ? 'Modo semanas pico activo: priorizar asignación de flota disponible o respaldo externo.'
+                : 'Verificar disponibilidad antes del próximo despacho.'
+            }`,
+            nivel: soloPico || enMantenimiento.length >= 2 ? 'ALTO' : 'MEDIO',
+          }
+        : null
 
     return res.json({
       ok: true,
@@ -75,6 +109,7 @@ export async function listBusesAndAssignments(_req, res) {
           asignadosEnRuta,
           totalAsientos,
         },
+        alertaFlota,
         buses,
         viajes: viajesRes.rows,
         catalogos: {

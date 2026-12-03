@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import LoadingOverlay from '../common/LoadingOverlay'
 import WorkerPerformanceModal from './WorkerPerformanceModal'
 
@@ -9,10 +9,13 @@ const HPW_BADGE = {
   NO_CLASIFICADO: { label: 'Sin evaluar', cls: 'bg-gray-100 text-gray-600' },
 }
 
-export default function TrabajadoresSection() {
+export default function TrabajadoresSection({ globalFilters }) {
   const [workers, setWorkers] = useState([])
   const [distritos, setDistritos] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [retencionPanel, setRetencionPanel] = useState(null)
+  const [rentabilidadOrigen, setRentabilidadOrigen] = useState(null)
+  const [activeTab, setActiveTab] = useState('listado') // 'listado' | 'rentabilidad'
+  const [loadedKey, setLoadedKey] = useState(null)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [districtFilter, setDistrictFilter] = useState('Todos')
@@ -47,27 +50,36 @@ export default function TrabajadoresSection() {
     estado_trabajador: 'ACTIVO',
   })
 
+  const filterQs = buildFilterQuery(globalFilters)
+
   const loadWorkers = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/trabajadores')
+      const res = await apiFetch(`/api/trabajadores${filterQs}`)
       setWorkers(res.items || [])
       setDistritos(res.distritos || [])
+      setRetencionPanel(res.retencionPanel || null)
+      setRentabilidadOrigen(res.rentabilidadOrigen || null)
+      setLoadedKey(filterQs)
       setError('')
       if (res.items?.length > 0) {
         setSelectedId((prev) => prev ?? res.items[0].id_trabajador)
       }
     } catch (err) {
+      setLoadedKey(filterQs)
       setError(err.message)
     }
-  }, [])
+  }, [filterQs])
 
   useEffect(() => {
     let cancelled = false
-    apiFetch('/api/trabajadores')
+    apiFetch(`/api/trabajadores${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setWorkers(res.items || [])
           setDistritos(res.distritos || [])
+          setRetencionPanel(res.retencionPanel || null)
+          setRentabilidadOrigen(res.rentabilidadOrigen || null)
+          setLoadedKey(filterQs)
           setError('')
           if (res.items?.length > 0) {
             setSelectedId((prev) => prev ?? res.items[0].id_trabajador)
@@ -75,15 +87,17 @@ export default function TrabajadoresSection() {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoadedKey(filterQs)
+          setError(err.message)
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [filterQs])
+
+  const loading = loadedKey !== filterQs && !error
 
   const districtNames = ['Todos', ...new Set(workers.map((w) => w.distrito))]
 
@@ -206,11 +220,178 @@ export default function TrabajadoresSection() {
         </div>
       )}
 
+      {/* Pestañas: Listado y Clima | Rentabilidad por Origen y Reingreso HPW */}
+      <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('listado')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+            activeTab === 'listado'
+              ? 'bg-[#147a3f] text-white shadow-xs'
+              : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Listado y Clima Laboral
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('rentabilidad')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+            activeTab === 'rentabilidad'
+              ? 'bg-[#147a3f] text-white shadow-xs'
+              : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Rentabilidad por Origen y Reingreso HPW
+        </button>
+      </div>
+
+      {activeTab === 'rentabilidad' && rentabilidadOrigen ? (
+        <div className="space-y-4">
+          {/* Comparativa Origen Cercano vs Origen Lejano */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {[rentabilidadOrigen.comparativaOrigen?.cercano, rentabilidadOrigen.comparativaOrigen?.lejano]
+              .filter(Boolean)
+              .map((grupo) => (
+                <div
+                  key={grupo.tipo}
+                  className={`rounded-xl border p-5 shadow-xs space-y-3 ${
+                    grupo.tipo === 'CERCANO'
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : 'border-amber-200 bg-amber-50/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-gray-900">{grupo.label}</h3>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-gray-800 border border-gray-200">
+                      {grupo.trabajadores} trabajadores
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-lg bg-white p-2.5 border border-gray-200/70">
+                      <p className="text-[10px] text-gray-500">HPW Prom.</p>
+                      <p className="font-bold text-gray-900">{grupo.puntajeHpw}</p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 border border-gray-200/70">
+                      <p className="text-[10px] text-gray-500">Reingreso / Perm.</p>
+                      <p className="font-bold text-gray-900">
+                        {grupo.tasaReingresoPct}% / {grupo.permanenciaPct}%
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 border border-gray-200/70">
+                      <p className="text-[10px] text-gray-500">Rotación</p>
+                      <p className="font-bold text-red-600">{grupo.rotacionPct}%</p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 border border-gray-200/70">
+                      <p className="text-[10px] text-gray-500">Costo / Pers.</p>
+                      <p className="font-bold text-[#147a3f]">
+                        S/. {Number(grupo.costoTransporte).toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 border border-gray-200/70 col-span-2">
+                      <p className="text-[10px] text-gray-500">Índice de Rentabilidad / Eficiencia Neta</p>
+                      <p className="font-bold text-gray-900">{grupo.eficienciaNeta} pts/S/.</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+          </div>
+
+          {/* Regla de decisión */}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+            <strong>Regla de Decisión de Reingreso:</strong>{' '}
+            {rentabilidadOrigen.resumenEjecutivo?.reglaDecision}
+          </div>
+
+          {/* A quién convocar primero (Ranking por Eficiencia Neta) */}
+          <div className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold text-gray-900">
+                  Prioridad de Convocatoria y Reingreso (Balance Productividad vs. Flete)
+                </h2>
+                <p className="text-[11px] text-gray-500">
+                  Ordenado por Índice de Eficiencia Neta = (HPW × Permanencia) / Costo de Transporte
+                  {districtFilter !== 'Todos' ? ` · Distrito: ${districtFilter}` : ''}
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-gray-500">
+                Top {rentabilidadOrigen.rankingConvocatoria?.length || 0} candidatos
+              </span>
+            </div>
+
+            <div className="max-h-[380px] overflow-y-auto overflow-x-auto pr-1">
+              <table className="w-full text-left text-xs sm:text-[13px]">
+                <thead className="sticky top-0 z-10 bg-white">
+                  <tr className="border-b border-gray-200 text-gray-500 font-semibold">
+                    <th className="py-2 pr-3">Trabajador</th>
+                    <th className="py-2 pr-3">Distrito / Zona</th>
+                    <th className="py-2 pr-3">Origen</th>
+                    <th className="py-2 pr-3">HPW / Asist.</th>
+                    <th className="py-2 pr-3">Flete Est.</th>
+                    <th className="py-2 pr-3">Eficiencia Neta</th>
+                    <th className="py-2">Prioridad</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 text-gray-700">
+                  {(rentabilidadOrigen.rankingConvocatoria || [])
+                    .filter((w) => districtFilter === 'Todos' || w.distrito === districtFilter)
+                    .map((w) => (
+                      <tr key={w.id_trabajador} className="hover:bg-gray-50/70">
+                        <td className="py-2.5 pr-3 font-semibold text-gray-900 whitespace-nowrap">
+                          {w.nombres} {w.apellidos}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {w.distrito} <span className="text-[11px] text-gray-400">({w.zona})</span>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              w.tipo_origen === 'CERCANO'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {w.tipo_origen === 'CERCANO' ? 'Local' : 'Foráneo'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <strong>{w.puntaje_hpw}</strong> · {w.porcentaje_asistencia}%
+                        </td>
+                        <td className="py-2.5 pr-3 font-medium whitespace-nowrap">
+                          S/. {Number(w.costo_est).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 pr-3 font-bold text-[#147a3f]">
+                          {w.eficiencia_neta}
+                        </td>
+                        <td className="py-2.5 whitespace-nowrap">
+                          <span className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                            {w.prioridad_convocatoria}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="xl:col-span-9 rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs">
-          <div className="overflow-x-auto">
+        <div className="xl:col-span-9 rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs flex flex-col">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-[15px] font-bold text-gray-900">
+              Listado de Trabajadores
+            </h2>
+            <span className="text-xs font-medium text-gray-500">
+              {filteredWorkers.length} registros
+            </span>
+          </div>
+          <div className="max-h-[420px] overflow-y-auto overflow-x-auto pr-1">
             <table className="w-full text-left text-xs sm:text-[13px]">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-white">
                 <tr className="border-b border-gray-200 text-gray-500 font-semibold">
                   <th className="py-2.5 pr-3">DNI</th>
                   <th className="py-2.5 pr-3">Nombres y Apellidos</th>
@@ -340,6 +521,135 @@ export default function TrabajadoresSection() {
           </div>
         )}
       </div>
+
+      {/* Satisfacción, inconvenientes y retención HPW */}
+      {retencionPanel && (
+        <section className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-bold text-gray-900">
+                Satisfacción, Inconvenientes y Retención HPW
+              </h2>
+              <p className="text-[11px] text-gray-500">
+                Índice de clima laboral, motivos de quejas/salida, tasa de reingreso HPW en picos y acciones para retener personal
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                retencionPanel.cumpleMetaHpw
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              Meta reingreso picos: ≥ {retencionPanel.metaReingresoPicos}%
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5">
+              <p className="text-[11px] font-medium text-gray-500">
+                Índice de Satisfacción / Clima
+              </p>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="text-xl font-bold text-gray-900">
+                  {Number(retencionPanel.indiceClima || 0).toFixed(2)} / 5.0
+                </span>
+                <span className="text-xs font-semibold text-[#15803d]">
+                  {retencionPanel.indiceClimaPct}% ({retencionPanel.totalEncuestas} encuestas)
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5">
+              <p className="text-[11px] font-medium text-gray-500">
+                Reingreso HPW en Picos (Meta ≥ {retencionPanel.metaReingresoPicos}%)
+              </p>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  className={`text-xl font-bold ${
+                    retencionPanel.cumpleMetaHpw ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {retencionPanel.tasaReingresoHpw}%
+                </span>
+                <span className="text-xs font-semibold text-gray-500">
+                  {retencionPanel.hpwActivos} HPW clasificados
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5">
+              <p className="text-[11px] font-medium text-gray-500">
+                Inconvenientes / Quejas Registradas
+              </p>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="text-xl font-bold text-red-600">
+                  {Number(retencionPanel.totalQuejas || 0).toLocaleString('es-PE')}
+                </span>
+                <span className="text-xs font-semibold text-gray-500">
+                  Calificaciones ≤ 2 en seguimiento
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-gray-200 bg-gray-50/40 p-4 space-y-2.5">
+              <h3 className="text-xs font-bold text-gray-800 uppercase tracking-wide">
+                Principales Motivos de Salida / Quejas
+              </h3>
+              <div className="space-y-2">
+                {(retencionPanel.motivosQuejas || []).map((m) => (
+                  <div
+                    key={m.codigo}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 bg-white px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-gray-900 truncate">{m.motivo}</p>
+                      <p className="text-[11px] text-gray-500">
+                        Área: {m.area} · Clima: {m.promedio}/5
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-[11px] font-bold text-red-700 shrink-0">
+                      {m.quejas} quejas
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 space-y-2.5">
+              <h3 className="text-xs font-bold text-emerald-900 uppercase tracking-wide">
+                Acciones Sugeridas para Retener Personal HPW
+              </h3>
+              <div className="space-y-2">
+                {(retencionPanel.accionesRetencion || []).map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="rounded-lg border border-emerald-200/70 bg-white px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-gray-900">{acc.titulo}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                          acc.prioridad === 'ALTA'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {acc.area}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-gray-600">{acc.detalle}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+        </>
+      )}
 
       {/* Modal Registrar Trabajador */}
       {showRegisterModal && (

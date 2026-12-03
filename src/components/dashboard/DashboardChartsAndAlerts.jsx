@@ -221,7 +221,7 @@ export default function DashboardChartsAndAlerts({
               <div className="flex items-center gap-2.5 min-w-0">
                 <AlertIcon estado={alert.estado_notificacion} />
                 <span
-                  title={alert.message}
+                  title={alert.mensaje || alert.message}
                   className="truncate text-xs font-medium text-gray-700"
                 >
                   {alert.titulo}

@@ -11,7 +11,9 @@ export async function loginRequest({ username, password, rememberSession }) {
       body: JSON.stringify({ username, password, rememberSession }),
     })
   } catch {
-    throw new Error('No se pudo conectar con el servidor. Verifica que el backend esté ejecutándose.')
+    throw new Error(
+      'No se pudo conectar con el servidor. En local ejecuta "npm run dev" (levanta API + Web); en Render/Vercel espera unos segundos mientras despierta el servidor.'
+    )
   }
 
   const data = await response.json().catch(() => ({}))

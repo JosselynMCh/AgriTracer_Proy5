@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import GoogleMapView from '../common/GoogleMapView'
 import LoadingOverlay from '../common/LoadingOverlay'
 
@@ -11,32 +11,37 @@ const BUS_ESTADO_STYLE = {
   INACTIVO: { label: 'Inactivo', cls: 'bg-red-100 text-red-700', dot: 'bg-red-600' },
 }
 
-export default function SeguimientoGpsSection() {
+export default function SeguimientoGpsSection({ globalFilters }) {
   const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loadedKey, setLoadedKey] = useState(null)
   const [error, setError] = useState('')
   const [busFilter, setBusFilter] = useState('ALL')
   const [selectedBusId, setSelectedBusId] = useState(null)
 
+  const filterQs = buildFilterQuery(globalFilters)
+
   const loadGps = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/gps')
+      const res = await apiFetch(`/api/gps${filterQs}`)
       setData(res)
+      setLoadedKey(filterQs)
       setError('')
       if (res.buses?.length > 0) {
         setSelectedBusId((prev) => prev ?? res.buses[0].bus_id)
       }
     } catch (err) {
+      setLoadedKey(filterQs)
       setError(err.message)
     }
-  }, [])
+  }, [filterQs])
 
   useEffect(() => {
     let cancelled = false
-    apiFetch('/api/gps')
+    apiFetch(`/api/gps${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setData(res)
+          setLoadedKey(filterQs)
           setError('')
           if (res.buses?.length > 0) {
             setSelectedBusId((prev) => prev ?? res.buses[0].bus_id)
@@ -44,15 +49,17 @@ export default function SeguimientoGpsSection() {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoadedKey(filterQs)
+          setError(err.message)
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [filterQs])
+
+  const loading = loadedKey !== filterQs && !error
 
   const buses = useMemo(() => data?.buses || [], [data])
   const filteredBuses =
@@ -63,6 +70,11 @@ export default function SeguimientoGpsSection() {
   const activeBus =
     buses.find((b) => b.bus_id === selectedBusId) || filteredBuses[0] || null
   const summary = data?.summary || {}
+  const tramosEnVivo = useMemo(() => data?.tramosEnVivo || [], [data])
+  const filteredTramosVivo =
+    busFilter === 'ALL'
+      ? tramosEnVivo
+      : tramosEnVivo.filter((t) => String(t.bus_id) === busFilter)
 
   const gpsMarkers = useMemo(
     () =>
@@ -275,6 +287,106 @@ export default function SeguimientoGpsSection() {
           </div>
         </div>
       </div>
+
+      {/* Control en vivo por tramo y paradero */}
+      <section className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[15px] font-bold text-gray-900">
+              Tramos y Paraderos en Vivo (Previsto vs. Real y Ocupación Actual)
+            </h2>
+            <p className="text-[11px] text-gray-500">
+              Contraste en tiempo real de puntualidad por paradero y ocupación de pasajeros en ruta o garita (Certisat / Agri Tracer)
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-gray-500">
+            {filteredTramosVivo.length} tramos monitoreados
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs sm:text-[13px]">
+            <thead>
+              <tr className="border-b border-gray-200 text-gray-500 font-semibold">
+                <th className="py-2.5 pr-3">Bus / GPS</th>
+                <th className="py-2.5 pr-3">Ruta / Paradero</th>
+                <th className="py-2.5 pr-3">Estado en Tramo</th>
+                <th className="py-2.5 pr-3">Previsto vs. Real</th>
+                <th className="py-2.5">Ocupación Actual</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 text-gray-700">
+              {filteredTramosVivo.map((t) => {
+                const isDelay = t.puntualidad.startsWith('Retraso')
+                return (
+                  <tr key={`${t.id_viaje}-${t.id_paradero}`} className="hover:bg-gray-50/70">
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <p className="font-semibold text-gray-900">
+                        {t.codigo_bus} ({t.placa})
+                      </p>
+                      <p className="text-[10px] text-gray-500">{t.proveedor_gps}</p>
+                    </td>
+                    <td className="py-3 pr-3">
+                      <p className="font-semibold text-gray-800">{t.ruta_nombre}</p>
+                      <p className="text-[11px] text-gray-500">
+                        #{t.orden_paradero} · {t.nombre_paradero}
+                      </p>
+                    </td>
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          t.estado_tramo === 'En tránsito'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : t.estado_tramo === 'En paradero / garita'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-sky-50 text-sky-700'
+                        }`}
+                      >
+                        {t.estado_tramo}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <span className="font-medium text-gray-800">
+                        {t.hora_prevista} → {t.hora_real || '—'}
+                      </span>
+                      <span
+                        className={`ml-2 inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isDelay
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {t.puntualidad}
+                      </span>
+                    </td>
+                    <td className="py-3 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <div className="h-2 w-16 rounded-full bg-gray-200 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#15803d]"
+                            style={{ width: `${t.ocupacion_pct}%` }}
+                          />
+                        </div>
+                        <span className="font-semibold text-gray-800">
+                          {t.pasajeros_actuales}/{t.capacidad} ({t.ocupacion_pct}%)
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+
+              {filteredTramosVivo.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-xs text-gray-500">
+                    No hay tramos activos para el bus seleccionado.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   )
 }

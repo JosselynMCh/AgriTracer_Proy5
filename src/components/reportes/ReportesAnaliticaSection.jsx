@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, buildFilterQuery } from '../../services/apiClient'
 import { exportReportesToPdf } from '../../utils/exportReportesPdf'
 import LoadingOverlay from '../common/LoadingOverlay'
 
@@ -48,7 +48,7 @@ function createPieSlices(items, cx, cy, r) {
   })
 }
 
-export default function ReportesAnaliticaSection() {
+export default function ReportesAnaliticaSection({ globalFilters }) {
   const [period, setPeriod] = useState('30d')
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
@@ -58,37 +58,34 @@ export default function ReportesAnaliticaSection() {
   const [error, setError] = useState('')
   const [exportOpen, setExportOpen] = useState(false)
 
-  const queryKey = `${period}|${fromDate}|${toDate}|${zoneId}`
+  const filterQs = buildFilterQuery(globalFilters, {
+    period,
+    ...(fromDate && toDate ? { from: fromDate, to: toDate } : {}),
+    ...(zoneId ? { id_zona: zoneId } : {}),
+  })
 
   useEffect(() => {
     let cancelled = false
-    const params = new URLSearchParams({ period })
-    if (fromDate && toDate) {
-      params.set('from', fromDate)
-      params.set('to', toDate)
-    }
-    if (zoneId) params.set('id_zona', zoneId)
-
-    apiFetch(`/api/reportes?${params.toString()}`)
+    apiFetch(`/api/reportes${filterQs}`)
       .then((res) => {
         if (!cancelled) {
           setData(res)
-          setLoadedKey(queryKey)
+          setLoadedKey(filterQs)
           setError('')
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setLoadedKey(queryKey)
+          setLoadedKey(filterQs)
           setError(err.message)
         }
       })
     return () => {
       cancelled = true
     }
-  }, [period, fromDate, toDate, zoneId, queryKey])
+  }, [filterQs])
 
-  const loading = loadedKey !== queryKey && !error
+  const loading = loadedKey !== filterQs && !error
 
   const kpis = data?.kpis || {}
   const series =
