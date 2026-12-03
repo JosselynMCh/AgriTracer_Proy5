@@ -757,10 +757,17 @@ export async function getCorridorWeather(req, res) {
     weatherCache.set(point.id, { ts: Date.now(), payload })
     return res.json({ ok: true, data: payload })
   } catch (error) {
-    console.error('Error en getCorridorWeather:', error)
-    return res.status(500).json({
-      ok: false,
-      message: 'Error al consultar el clima del corredor.',
-    })
+    console.error('Error en Google Weather, usando respaldo Open-Meteo:', error)
+    try {
+      const payload = await fetchOpenMeteoFallback(point)
+      weatherCache.set(point.id, { ts: Date.now(), payload })
+      return res.json({ ok: true, data: payload })
+    } catch (fallbackErr) {
+      console.error('Error en fetchOpenMeteoFallback:', fallbackErr)
+      return res.status(500).json({
+        ok: false,
+        message: 'Error al consultar el clima del corredor.',
+      })
+    }
   }
 }
