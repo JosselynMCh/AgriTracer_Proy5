@@ -555,6 +555,108 @@ const WEATHER_POINTS = {
 const weatherCache = new Map()
 const WEATHER_TTL_MS = 30 * 60 * 1000
 
+function buildOperationalRisk(rainPct, tempC, windKmh) {
+  if (rainPct >= 60 || windKmh >= 35) {
+    return {
+      level: 'ALTO',
+      label: 'Alerta por lluvias / vía húmeda',
+      advice: `Probabilidad de lluvia ${rainPct}%. Reducir velocidad en carretera y asegurar paraderos techados.`,
+    }
+  }
+  if (rainPct >= 35 || tempC >= 33) {
+    return {
+      level: 'MEDIO',
+      label: tempC >= 33 ? 'Estrés térmico en campo' : 'Llovizna probable en tramo',
+      advice:
+        tempC >= 33
+          ? `Temperatura ${tempC.toFixed(1)} °C. Reforzar puntos de hidratación en campo.`
+          : `Probabilidad de lluvia ${rainPct}%. Monitorear desvíos preventivos.`,
+    }
+  }
+  return {
+    level: 'BAJO',
+    label: 'Tránsito vial normal',
+    advice: 'Condiciones favorables para el traslado y cosecha en el corredor.',
+  }
+}
+
+function wmoToTypeAndDesc(code) {
+  const c = Number(code ?? 2)
+  if (c === 0) return { type: 'CLEAR', desc: 'Despejado' }
+  if (c <= 2) return { type: 'PARTLY_CLOUDY', desc: 'Parcialmente nublado' }
+  if (c === 3) return { type: 'CLOUDY', desc: 'Nublado' }
+  if (c >= 45 && c <= 48) return { type: 'FOG', desc: 'Neblina' }
+  if (c >= 95) return { type: 'THUNDERSTORM', desc: 'Tormenta' }
+  if (c >= 51 && c <= 82) return { type: 'RAIN', desc: 'Lluvia' }
+  return { type: 'PARTLY_CLOUDY', desc: 'Nublado' }
+}
+
+async function fetchOpenMeteoFallback(point) {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${point.lat}&longitude=${point.lng}&current=temperature_2m,relative_humidity_2m,precipitation_probability,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FLima&forecast_days=7`
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`Open-Meteo HTTP ${r.status}`)
+  const om = await r.json()
+  const cur = om.current || {}
+  const tempC = Number(cur.temperature_2m ?? 26)
+  const rainPct = Number(cur.precipitation_probability ?? 0)
+  const humidity = Number(cur.relative_humidity_2m ?? 70)
+  const windKmh = Math.round(Number(cur.wind_speed_10m ?? 8))
+  const curMeta = wmoToTypeAndDesc(cur.weather_code)
+
+  const hTimes = om.hourly?.time || []
+  const nowHourIdx = Math.max(
+    0,
+    hTimes.findIndex((t) => new Date(t).getTime() >= Date.now() - 3600 * 1000)
+  )
+  const hourly = []
+  for (let i = 0; i < 8; i++) {
+    const idx = nowHourIdx + i * 3
+    if (idx >= hTimes.length) break
+    const hr = new Date(hTimes[idx]).getHours()
+    const ampm = hr === 0 ? '12 a.m.' : hr < 12 ? `${hr} a.m.` : hr === 12 ? '12 p.m.' : `${hr - 12} p.m.`
+    hourly.push({
+      hour: hr,
+      label: ampm,
+      tempC: Math.round(om.hourly.temperature_2m?.[idx] ?? tempC),
+      rainPct: Math.round(om.hourly.precipitation_probability?.[idx] ?? 0),
+      windKmh: Math.round(om.hourly.wind_speed_10m?.[idx] ?? 0),
+    })
+  }
+
+  const dayNames = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+  const daily = (om.daily?.time || []).slice(0, 7).map((dStr, i) => {
+    const dt = new Date(`${dStr}T12:00:00`)
+    const meta = wmoToTypeAndDesc(om.daily.weather_code?.[i])
+    return {
+      dayLabel: dayNames[dt.getDay()],
+      dateLabel: `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`,
+      maxC: Math.round(om.daily.temperature_2m_max?.[i] ?? tempC),
+      minC: Math.round(om.daily.temperature_2m_min?.[i] ?? tempC - 5),
+      rainPct: Math.round(om.daily.precipitation_probability_max?.[i] ?? 0),
+      desc: meta.desc,
+      type: meta.type,
+    }
+  })
+
+  return {
+    point,
+    points: Object.values(WEATHER_POINTS),
+    current: {
+      tempC: Math.round(tempC),
+      tempF: Math.round((tempC * 9) / 5 + 32),
+      condition: curMeta.desc,
+      type: curMeta.type,
+      rainPct,
+      humidity,
+      windKmh,
+    },
+    hourly,
+    daily,
+    operationalRisk: buildOperationalRisk(rainPct, tempC, windKmh),
+    updatedAt: new Date().toISOString(),
+  }
+}
+
 export async function getCorridorWeather(req, res) {
   const puntoKey = String(req.query.punto || 'olmos').toLowerCase()
   const point = WEATHER_POINTS[puntoKey] || WEATHER_POINTS.olmos
@@ -565,14 +667,14 @@ export async function getCorridorWeather(req, res) {
 
   const apiKey =
     process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY
-  if (!apiKey) {
-    return res.status(500).json({
-      ok: false,
-      message: 'Falta configurar GOOGLE_MAPS_API_KEY en el servidor.',
-    })
-  }
 
   try {
+    if (!apiKey) {
+      const payload = await fetchOpenMeteoFallback(point)
+      weatherCache.set(point.id, { ts: Date.now(), payload })
+      return res.json({ ok: true, data: payload })
+    }
+
     const base = `key=${encodeURIComponent(apiKey)}&location.latitude=${point.lat}&location.longitude=${point.lng}&languageCode=es`
     const [curRes, hrsRes, daysRes] = await Promise.all([
       fetch(`https://weather.googleapis.com/v1/currentConditions:lookup?${base}`),
@@ -581,8 +683,9 @@ export async function getCorridorWeather(req, res) {
     ])
 
     if (!curRes.ok) {
-      const errTxt = await curRes.text()
-      throw new Error(`Google Weather API ${curRes.status}: ${errTxt}`)
+      const payload = await fetchOpenMeteoFallback(point)
+      weatherCache.set(point.id, { ts: Date.now(), payload })
+      return res.json({ ok: true, data: payload })
     }
 
     const cur = await curRes.json()
@@ -628,27 +731,7 @@ export async function getCorridorWeather(req, res) {
       }
     })
 
-    let operationalRisk = {
-      level: 'BAJO',
-      label: 'Tránsito vial normal',
-      advice: 'Condiciones favorables para el traslado y cosecha en el corredor.',
-    }
-    if (rainPct >= 60 || windKmh >= 35) {
-      operationalRisk = {
-        level: 'ALTO',
-        label: 'Alerta por lluvias / vía húmeda',
-        advice: `Probabilidad de lluvia ${rainPct}%. Reducir velocidad en carretera y asegurar paraderos techados.`,
-      }
-    } else if (rainPct >= 35 || tempC >= 33) {
-      operationalRisk = {
-        level: 'MEDIO',
-        label: tempC >= 33 ? 'Estrés térmico en campo' : 'Llovizna probable en tramo',
-        advice:
-          tempC >= 33
-            ? `Temperatura ${tempC.toFixed(1)} °C. Reforzar puntos de hidratación en campo.`
-            : `Probabilidad de lluvia ${rainPct}%. Monitorear desvíos preventivos.`,
-      }
-    }
+    const operationalRisk = buildOperationalRisk(rainPct, tempC, windKmh)
 
     const payload = {
       point,
