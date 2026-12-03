@@ -657,6 +657,134 @@ async function fetchOpenMeteoFallback(point) {
   }
 }
 
+function metSymbolToTypeAndDesc(symbol) {
+  const s = String(symbol || '').toLowerCase()
+  if (s.includes('thunder')) return { type: 'THUNDERSTORM', desc: 'Tormenta' }
+  if (s.includes('rain') || s.includes('sleet')) return { type: 'RAIN', desc: 'Lluvia' }
+  if (s.includes('fog')) return { type: 'FOG', desc: 'Neblina' }
+  if (s.includes('clearsky')) return { type: 'CLEAR', desc: 'Despejado' }
+  if (s.includes('fair') || s.includes('partlycloudy')) return { type: 'PARTLY_CLOUDY', desc: 'Parcialmente nublado' }
+  return { type: 'CLOUDY', desc: 'Nublado' }
+}
+
+function estimateRainPct(symbol, precipMm) {
+  const s = String(symbol || '').toLowerCase()
+  const mm = Number(precipMm || 0)
+  if (mm >= 2 || s.includes('heavyrain')) return 85
+  if (mm >= 0.5 || s.includes('rain')) return 65
+  if (mm > 0 || s.includes('drizzle')) return 40
+  if (s.includes('cloudy')) return 20
+  return 10
+}
+
+async function fetchMetNoFallback(point) {
+  const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${point.lat}&lon=${point.lng}`
+  const r = await fetch(url, {
+    headers: { 'User-Agent': 'AgriTracer/1.0 contact@agritracer.local' },
+  })
+  if (!r.ok) throw new Error(`MET.no HTTP ${r.status}`)
+  const data = await r.json()
+  const series = data.properties?.timeseries || []
+  if (series.length === 0) throw new Error('MET.no sin datos')
+
+  const first = series[0]
+  const det = first.data?.instant?.details || {}
+  const next1h = first.data?.next_1_hours || first.data?.next_6_hours || {}
+  const curSymbol = next1h.summary?.symbol_code || 'partlycloudy_day'
+  const curMeta = metSymbolToTypeAndDesc(curSymbol)
+  const tempC = Number(det.air_temperature ?? 26)
+  const humidity = Math.round(Number(det.relative_humidity ?? 70))
+  const windKmh = Math.round(Number(det.wind_speed ?? 2) * 3.6)
+  const rainPct = estimateRainPct(curSymbol, next1h.details?.precipitation_amount)
+
+  const hourly = []
+  for (let i = 0; i < 8; i++) {
+    const item = series[i * 3]
+    if (!item) break
+    const d = item.data?.instant?.details || {}
+    const n1 = item.data?.next_1_hours || item.data?.next_6_hours || {}
+    const sym = n1.summary?.symbol_code || curSymbol
+    const localDt = new Date(new Date(item.time).getTime() - 5 * 3600 * 1000)
+    const hr = localDt.getUTCHours()
+    const ampm = hr === 0 ? '12 a.m.' : hr < 12 ? `${hr} a.m.` : hr === 12 ? '12 p.m.' : `${hr - 12} p.m.`
+    hourly.push({
+      hour: hr,
+      label: ampm,
+      tempC: Math.round(Number(d.air_temperature ?? tempC)),
+      rainPct: estimateRainPct(sym, n1.details?.precipitation_amount),
+      windKmh: Math.round(Number(d.wind_speed ?? 2) * 3.6),
+    })
+  }
+
+  const dayNames = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+  const byDay = new Map()
+  series.forEach((item) => {
+    const localDt = new Date(new Date(item.time).getTime() - 5 * 3600 * 1000)
+    const key = localDt.toISOString().slice(0, 10)
+    const t = Number(item.data?.instant?.details?.air_temperature ?? tempC)
+    const n6 = item.data?.next_6_hours || item.data?.next_1_hours || {}
+    const sym = n6.summary?.symbol_code || ''
+    const rPct = estimateRainPct(sym, n6.details?.precipitation_amount)
+    if (!byDay.has(key)) {
+      byDay.set(key, {
+        dt: localDt,
+        maxC: t,
+        minC: t,
+        rainPct: rPct,
+        sym: sym || curSymbol,
+      })
+    } else {
+      const entry = byDay.get(key)
+      entry.maxC = Math.max(entry.maxC, t)
+      entry.minC = Math.min(entry.minC, t)
+      entry.rainPct = Math.max(entry.rainPct, rPct)
+      if (localDt.getUTCHours() === 12 && sym) entry.sym = sym
+    }
+  })
+
+  const daily = Array.from(byDay.values())
+    .slice(0, 7)
+    .map((d) => {
+      const meta = metSymbolToTypeAndDesc(d.sym)
+      return {
+        dayLabel: dayNames[d.dt.getUTCDay()],
+        dateLabel: `${String(d.dt.getUTCDate()).padStart(2, '0')}/${String(d.dt.getUTCMonth() + 1).padStart(2, '0')}`,
+        maxC: Math.round(d.maxC),
+        minC: Math.round(d.minC),
+        rainPct: d.rainPct,
+        desc: meta.desc,
+        type: meta.type,
+      }
+    })
+
+  return {
+    point,
+    points: Object.values(WEATHER_POINTS),
+    current: {
+      tempC: Math.round(tempC),
+      tempF: Math.round((tempC * 9) / 5 + 32),
+      condition: curMeta.desc,
+      type: curMeta.type,
+      rainPct,
+      humidity,
+      windKmh,
+    },
+    hourly,
+    daily,
+    operationalRisk: buildOperationalRisk(rainPct, tempC, windKmh),
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+async function fetchWeatherFallback(point) {
+  try {
+    return await fetchMetNoFallback(point)
+  } catch (metErr) {
+    console.warn('MET.no fallback failed, trying Open-Meteo:', metErr.message)
+    return await fetchOpenMeteoFallback(point)
+  }
+}
+
 export async function getCorridorWeather(req, res) {
   const puntoKey = String(req.query.punto || 'olmos').toLowerCase()
   const point = WEATHER_POINTS[puntoKey] || WEATHER_POINTS.olmos
@@ -670,7 +798,7 @@ export async function getCorridorWeather(req, res) {
 
   try {
     if (!apiKey) {
-      const payload = await fetchOpenMeteoFallback(point)
+      const payload = await fetchWeatherFallback(point)
       weatherCache.set(point.id, { ts: Date.now(), payload })
       return res.json({ ok: true, data: payload })
     }
@@ -683,7 +811,9 @@ export async function getCorridorWeather(req, res) {
     ])
 
     if (!curRes.ok) {
-      const payload = await fetchOpenMeteoFallback(point)
+      const errTxt = await curRes.text()
+      console.warn(`Google Weather API ${curRes.status}:`, errTxt)
+      const payload = await fetchWeatherFallback(point)
       weatherCache.set(point.id, { ts: Date.now(), payload })
       return res.json({ ok: true, data: payload })
     }
@@ -757,13 +887,13 @@ export async function getCorridorWeather(req, res) {
     weatherCache.set(point.id, { ts: Date.now(), payload })
     return res.json({ ok: true, data: payload })
   } catch (error) {
-    console.error('Error en Google Weather, usando respaldo Open-Meteo:', error)
+    console.error('Error en Google Weather, usando respaldo:', error)
     try {
-      const payload = await fetchOpenMeteoFallback(point)
+      const payload = await fetchWeatherFallback(point)
       weatherCache.set(point.id, { ts: Date.now(), payload })
       return res.json({ ok: true, data: payload })
     } catch (fallbackErr) {
-      console.error('Error en fetchOpenMeteoFallback:', fallbackErr)
+      console.error('Error en fetchWeatherFallback:', fallbackErr)
       return res.status(500).json({
         ok: false,
         message: 'Error al consultar el clima del corredor.',
